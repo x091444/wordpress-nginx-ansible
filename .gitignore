@@ -1,0 +1,12 @@
+# Ansible secrets
+variables.yml
+
+# Vim temporary files
+*.swp
+*.swo
+
+# Ansible retry files
+*.retry
+
+# IDE files
+.vscode/

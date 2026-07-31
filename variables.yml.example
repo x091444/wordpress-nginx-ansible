@@ -1,0 +1,30 @@
+---
+packages:
+  - nginx
+  - mariadb-server
+  - php
+  - php-fpm
+  - php-mysqlnd
+  - php-cli
+  - php-gd
+  - php-mbstring
+  - php-xml
+  - php-curl
+  - php-zip
+  - php-intl
+  - php-opcache
+  - wget
+  - unzip
+  - policycoreutils-python-utils
+
+website_user: webuser
+website_name: wordpress
+website_user_password: "12345"
+
+domain_name: "binsonxxxx.com"
+
+db_name: wordpress
+db_user: wpuser
+db_password: "binson@123"
+
+mysql_root_password: "binson@123"

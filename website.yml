@@ -1,0 +1,431 @@
+---
+- name: wordpress website playbook
+  hosts: all
+  vars_files: variables.yml
+  tasks:
+
+# install required packages such as nginx, mariadb-server, php, php-fpm, php-mysqlnd, php-cli, php-gd, php-mbstring, php-xml, php-curl, php-zip, php-intl, php-opcache, wget, unzip and policycoreutils-python-utils 
+
+    - name: install required packages such as "{{packages}}".
+      dnf:
+        name: "{{item}}"
+        state: present
+      loop: "{{packages}}"
+
+#start and enable nginx, mariadb and php-fpm services
+
+    - name: start and enable nginx service
+      service:
+        name: nginx
+        state: started
+        enabled: true
+    
+    - name: start and enable mariadb service
+      service:
+        name: mariadb
+        state: started
+        enabled: true
+
+    - name: start and enable php-fpm service   
+      service:
+        name: php-fpm
+        state: started
+        enabled: true
+
+# create website user "{{website_user}}" and create website root directory "/home/webuser/wordpress/public"        
+
+    - name: create website user "{{website_user}}"
+      user:
+        name: "{{website_user}}"
+        state: present
+        shell: /bin/bash
+        create_home: yes
+
+# create website root directory "/home/webuser/wordpress/public" and set ownership and permissions for the directory        
+
+    - name:  create website root directory "/home/webuser/wordpress/public"
+      file: 
+        path: "/home/{{website_user}}/{{website_name}}/public" 
+        state: directory
+        owner: "{{website_user}}"
+        group: "{{website_user}}"
+        mode: '0755'
+
+# set selinux context for website root directory "/home/webuser/wordpress/public" and apply the context
+
+    - name: selinux context for website root directory
+      sefcontext:
+        target: "/home/{{website_user}}/{{website_name}}/public(/.*)?"
+        setype: httpd_sys_content_t
+        state: present
+
+    - name: apply selinux context for website root directory
+      command: "restorecon -Rv /home/{{website_user}}/{{website_name}}/public"
+
+# create nginx virtual host config for the website "{{website_name}}" and restart nginx service
+
+    - name: create nginx virtual host config
+      copy:
+        dest: "/etc/nginx/conf.d/{{website_name}}.conf"
+        content: |
+          server {
+              listen 80;
+              server_name {{ domain_name }};
+
+              root /home/{{ website_user }}/{{ website_name }}/public;
+              index index.php index.html;
+
+              location / {
+              try_files $uri $uri/ /index.php?$args;
+              }
+
+              location ~ \.php$ {
+              include fastcgi_params;
+              fastcgi_pass unix:/run/php-fpm/www.sock;
+              fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+              }
+
+              # phpMyAdmin
+
+              location /phpmyadmin/ {
+
+              alias /home/{{ website_user }}/{{ website_name }}/public/phpmyadmin/;
+
+              index index.php index.html;
+
+              try_files $uri $uri/ /phpmyadmin/index.php?$args;
+              }
+
+
+              location ~ ^/phpmyadmin/(.+\.php)$ {
+
+              alias /home/{{ website_user }}/{{ website_name }}/public/phpmyadmin/$1;
+
+              include fastcgi_params;
+
+              fastcgi_pass unix:/run/php-fpm/www.sock;
+
+              fastcgi_param SCRIPT_FILENAME /home/{{ website_user }}/{{ website_name }}/public/phpmyadmin/$1;
+
+              }
+
+          }
+      notify: restart nginx  
+
+# flush_handlers Nginx restarts immediately 
+
+    - name: apply nginx restart before certbot
+      meta: flush_handlers
+
+# installing mysql python driver
+
+    - name: install mysql python driver (we should install the Python MySQL driver to allow Ansible to communicate with the MySQL database)
+      dnf:
+        name: python3-PyMySQL
+        state: present
+
+# secure mysql installation by removing anonymous mysql users, removing test database, removing remote root account and flushing mysql privileges
+
+    - name: remove anonymous mysql users
+      community.mysql.mysql_user:
+        name: ''
+        host_all: true
+        state: absent
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    - name: remove test database
+      community.mysql.mysql_db:
+        name: test
+        state: absent
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    - name: remove remote root account
+      community.mysql.mysql_user:
+        name: root
+        host: "%"
+        state: absent
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    - name: flush mysql privileges
+      community.mysql.mysql_query:
+        query: FLUSH PRIVILEGES
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    - name: show mysql users
+      community.mysql.mysql_query:
+        query: SELECT User,Host FROM mysql.user;
+        login_unix_socket: /var/lib/mysql/mysql.sock
+      register: mysql_users
+
+    - name: display mysql users
+      debug:
+        var: mysql_users.query_result
+
+# create wordpress database "{{db_name}}" and create wordpress database user "{{db_user}}" with password "{{db_password}}" and grant all privileges to the user on the database
+
+    - name: create wordpress database "{{db_name}}"
+      community.mysql.mysql_db:
+        name: "{{db_name}}"
+        state: present
+        login_unix_socket: /var/lib/mysql/mysql.sock
+
+    - name: create wordpress database user "{{db_user}}"    
+      community.mysql.mysql_user:
+        name: "{{db_user}}"
+        password: "{{db_password}}"
+        priv: "{{db_name}}.*:ALL"
+        state: present
+        login_unix_socket: /var/lib/mysql/mysql.sock 
+
+# install wordpress and configure wp-config.php
+
+    - name: download wordpress
+      get_url:
+        url: https://wordpress.org/latest.tar.gz
+        dest: /tmp/latest.tar.gz
+
+# extract wordpress and sync wordpress files to web root directory "/home/webuser/wordpress/public"
+
+    - name: extract wordpress
+      unarchive:
+        src: /tmp/latest.tar.gz
+        dest: /tmp
+        remote_src: yes
+
+# copy wordpress files to web root directory "/home/webuser/wordpress/public" and set ownership and permissions for wordpress files
+
+    - name: copy wordpress files to web root directory
+      copy:
+        src: /tmp/wordpress/
+        dest: "/home/{{ website_user }}/{{ website_name }}/public/"
+        remote_src: yes
+
+#set ownership and permissions for wordpress files
+
+    - name: set ownership and permissions for wordpress files
+      file:
+        path: "/home/{{ website_user }}/{{ website_name }}"
+        owner: "{{website_user}}"
+        group: "{{website_user}}"
+        recurse: yes
+        mode: '0755'
+
+# create wp-config.php and configure database name, user and password in wp-config.php
+
+    - name: create wp-config.php
+      copy:
+        remote_src: yes
+        src: "/home/{{ website_user }}/{{ website_name }}/public/wp-config-sample.php"
+        dest: "/home/{{ website_user }}/{{ website_name }}/public/wp-config.php"
+
+    - name: configure database name
+      replace:
+        path: "/home/{{ website_user }}/{{ website_name }}/public/wp-config.php"
+        regexp: "database_name_here"
+        replace: "{{ db_name }}"
+
+    - name: configure database user
+      replace:
+        path: "/home/{{ website_user }}/{{ website_name }}/public/wp-config.php"
+        regexp: "username_here"    
+        replace: "{{ db_user }}"
+
+    - name: configure database password
+      replace:
+        path: "/home/{{ website_user }}/{{ website_name }}/public/wp-config.php"
+        regexp: "password_here"
+        replace: "{{ db_password }}"
+
+# configure wordpress direct filesystem access for SFTP
+
+    - name: configure wordpress direct filesystem access
+      lineinfile:
+        path: "/home/{{ website_user }}/{{ website_name }}/public/wp-config.php"
+        insertbefore: "/\\* That's all, stop editing! Happy publishing\\. \\*/"
+        line: "define('FS_METHOD', 'direct');"
+
+# SELinux writable context for wp-content        
+
+    - name: configure writable SELinux context for wp-content
+      sefcontext:
+        target: "/home/{{ website_user }}/{{ website_name }}/public/wp-content(/.*)?"
+        setype: httpd_sys_rw_content_t
+        state: present
+
+    - name: apply writable SELinux context
+      command: restorecon -Rv /home/{{ website_user }}/{{ website_name }}/public/wp-content
+
+# WordPress ownership
+
+    - name: set wordpress ownership
+      file:
+        path: "/home/{{ website_user }}/{{ website_name }}"
+        owner: "{{ website_user }}"
+        group: "{{ website_user }}"
+        recurse: yes
+
+# Allow PHP-FPM (apache) to write uploads/plugins/themes
+
+    - name: set wp-content ownership
+      file:
+        path: "/home/{{ website_user }}/{{ website_name }}/public/wp-content"
+        owner: "{{ website_user }}"
+        group: apache
+        recurse: yes
+
+# set wp-content permissions to 0775
+
+    - name: set wp-content permissions
+      file:
+        path: "/home/{{ website_user }}/{{ website_name }}/public/wp-content"
+        mode: '0775'
+        recurse: yes
+
+# setup password for the website user "{{website_user}}"        
+
+    - name: setup password for the website user "{{website_user}}"
+      user:
+        name: "{{website_user}}"
+        password: "{{website_user_password | password_hash('sha512')}}"
+
+# Set /home/webuser ownership for chroot
+
+    - name: set /home/webuser ownership for chroot
+      file:
+        path: "/home/{{website_user}}"
+        owner: root
+        group: root
+        mode: '0755'
+
+# Configure SFTP access for the website user:
+# - Creates a separate SSH configuration file for the user
+# - Restricts the user inside /home/{{ website_user }} using chroot jail
+# - Allows only SFTP access (no SSH shell access)
+# - Enables password authentication for FileZilla access
+# - Disables port forwarding and X11 forwarding for security
+
+    - name: configure SFTP chroot for website user
+      copy:
+        dest: "/etc/ssh/sshd_config.d/sftp.conf"
+        owner: root
+        group: root
+        mode: '0600'
+        content: |
+          Match User {{ website_user }}
+              ChrootDirectory /home/{{ website_user }}
+              ForceCommand internal-sftp
+              PasswordAuthentication yes
+              AllowTcpForwarding no
+              X11Forwarding no
+      notify: restart sshd       
+
+# Download phpMyAdmin
+
+    - name: download phpMyAdmin
+      get_url:
+        url: https://www.phpmyadmin.net/downloads/phpMyAdmin-latest-all-languages.tar.gz
+        dest: /tmp/phpmyadmin.tar.gz
+
+# Extract phpMyAdmin
+
+    - name: extract phpMyAdmin
+      unarchive:
+        src: /tmp/phpmyadmin.tar.gz
+        dest: /tmp
+        remote_src: yes
+
+# find extracted phpMyAdmin directory and register the result in a variable called "phpmyadmin_dir"
+
+    - name: find extracted phpMyAdmin directory
+      find:
+        paths: /tmp
+        patterns: "phpMyAdmin-*"
+        file_type: directory
+      register: phpmyadmin_dir        
+
+# Copy phpMyAdmin into website root
+
+    - name: deploy phpMyAdmin
+      copy:
+        src: "{{ phpmyadmin_dir.files[0].path }}/"
+        dest: "/home/{{ website_user }}/{{ website_name }}/public/phpmyadmin/"
+        remote_src: yes
+        owner: "{{ website_user }}"
+        group: "{{ website_user }}"
+        mode: '0755'
+
+# Set SELinux context for phpMyAdmin and apply the context
+
+    - name: set SELinux context for phpMyAdmin
+      sefcontext:
+        target: "/home/{{website_user}}/{{website_name}}/public/phpmyadmin(/.*)?"
+        setype: httpd_sys_content_t
+        state: present
+
+# Apply the SELinux context
+
+    - name: apply phpMyAdmin SELinux context
+      command: restorecon -Rv /home/{{website_user}}/{{website_name}}/public/phpmyadmin   
+
+# Create phpMyAdmin config file
+
+    - name: create phpMyAdmin config
+      copy:
+        remote_src: yes
+        src: "/home/{{website_user}}/{{website_name}}/public/phpmyadmin/config.sample.inc.php"
+        dest: "/home/{{website_user}}/{{website_name}}/public/phpmyadmin/config.inc.php"
+
+# adding epel repository for the certbot installation
+
+    - name: Add EPEL repository
+      ansible.builtin.yum_repository:
+        name: epel
+        description: Extra Packages for Enterprise Linux 10
+        baseurl: https://dl.fedoraproject.org/pub/epel/10.2/Everything/$basearch/
+        enabled: true
+        gpgcheck: false   # Enable later once GPG works
+
+# Refresh package metadata or remove caches
+
+    - name: Refresh DNF cache
+      ansible.builtin.dnf:
+        update_cache: true
+
+
+# ssl certificate generation for the domain "{{domain_name}}" using certbot with nginx plugin, non-interactive mode, agree to terms of service, email admin@{{domain_name}} and enable redirect from HTTP to HTTPS
+# Install certbot
+
+    - name: install certbot packages
+      dnf:
+        name:
+          - certbot
+          - python3-certbot-nginx
+        state: present
+
+# Generate SSL certificate for the domain "{{domain_name}}" using certbot with nginx plugin, non-interactive mode, agree to terms of service, email admin@{{domain_name}} and enable redirect from HTTP to HTTPS
+
+    - name: generate SSL certificate
+      command: >
+        certbot --nginx
+        -d {{domain_name}}
+        --non-interactive
+        --agree-tos
+        -m admin@{{domain_name}}
+        --redirect
+
+# handlers section to restart nginx service after creating virtual host config for the website "{{website_name}}"
+
+  handlers:
+    - name: restart nginx
+      service:
+        name: nginx
+        state: restarted
+
+# handlers section to restart sshd service after configuring SFTP for the website user "{{website_user}}"
+
+    - name: restart sshd
+      service:
+        name: sshd
+        state: restarted
+
+
